@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"/>
+<title>Sin WiFi: La Odisea</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0a0a0f;color:white;font-family:monospace;text-align:center;user-select:none;padding:6px}
+  canvas{border:3px solid #444;display:block;margin:4px auto;background:#111}
+  #ui{max-width:800px;margin:0 auto}
+  #phaseLabel{font-size:11px;color:#ffcc00;letter-spacing:3px;min-height:15px;margin:2px 0}
+  #dialogue{background:#0d1117;border:1px solid #333;padding:8px 12px;border-radius:6px;font-size:13px;line-height:1.5em;min-height:44px;white-space:pre-wrap;margin:3px 0}
+  #hpRow{display:flex;align-items:center;justify-content:center;gap:8px;margin:2px 0;min-height:20px}
+  #healthLabel{font-size:11px;color:#aaa}
+  #healthBarContainer{width:160px;height:14px;border:2px solid #555;border-radius:5px;display:none}
+  #healthBar{height:100%;background:limegreen;border-radius:3px;width:100%;transition:width 0.2s,background 0.3s}
+  #controls{font-size:10px;color:#555;margin-top:2px}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h1 style="font-size:16px;margin:2px 0;color:#ffcc00">📶 SIN WIFI: LA ODISEA 📶</h1>
+  <canvas id="gameCanvas" width="800" height="500"></canvas>
+  <div id="phaseLabel"></div>
+  <div id="hpRow"><span id="healthLabel"></span><div id="healthBarContainer"><div id="healthBar"></div></div></div>
+  <div id="dialogue"></div>
+  <div id="controls">WASD / Flechas · ESPACIO = interactuar · Mouse = girar cámara (fases 3D)</div>
+</div>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const dlg  = document.getElementById('dialogue');
+const hpC  = document.getElementById('healthBarContainer');
+const hpB  = document.getElementById('healthBar');
+const hpL  = document.getElementById('healthLabel');
+const phL  = document.getElementById('phaseLabel');
+
+let state = 'start', frame = 0;
+const keys = {};
+let mouseX = W/2, mouseY = H/2;
+window.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()]=true; e.preventDefault(); },{passive:false});
+window.addEventListener('keyup',   e=>{ keys[e.key.toLowerCase()]=false; });
+canvas.addEventListener('mousemove', e=>{
+  const r=canvas.getBoundingClientRect();
+  mouseX=e.clientX-r.left; mouseY=e.clientY-r.top;
+});
+
+const setPhase = t => phL.textContent = t?'— '+t+' —':'';
+const setDlg   = t => dlg.textContent = t;
+const showHP   = (lbl,v,m)=>{ hpC.style.display='block'; hpL.textContent=lbl; const p=Math.max(0,v/m)*100; hpB.style.width=p+'%'; hpB.style.background=p>60?'limegreen':p>30?'orange':'red'; };
+const hideHP   = ()=>{ hpC.style.display='none'; hpL.textContent=''; };
+const dist     = (x1,y1,x2,y2)=>Math.sqrt((x1-x2)**2+(y1-y2)**2);
+const clamp    = (v,a,b)=>Math.max(a,Math.min(b,v));
+
+const P = {x:60,y:430,r:14,spd:4,color:'white'};
+
+function drawPlayer(){
+  ctx.fillStyle=P.color; ctx.beginPath(); ctx.arc(P.x,P.y,P.r,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#111'; ctx.beginPath();
+  ctx.arc(P.x-4,P.y-4,3,0,Math.PI*2); ctx.arc(P.x+4,P.y-4,3,0,Math.PI*2); ctx.fill();
+}
+
+function drawEnemy(e,lbl,col){
+  const ang=Math.atan2(P.y-e.y,P.x-e.x);
+  ctx.fillStyle=col||e.color||'red';
+  ctx.fillRect(e.x-e.w/2,e.y-e.h/2,e.w,e.h);
+  ctx.fillStyle='#111'; ctx.beginPath();
+  ctx.arc(e.x-7+Math.cos(ang)*5,e.y-7+Math.sin(ang)*5,3,0,Math.PI*2);
+  ctx.arc(e.x+7+Math.cos(ang)*5,e.y-7+Math.sin(ang)*5,3,0,Math.PI*2); ctx.fill();
+  if(lbl){ ctx.fillStyle='white'; ctx.font='9px monospace'; ctx.textAlign='center'; ctx.fillText(lbl,e.x,e.y-e.h/2-3); ctx.textAlign='left'; }
+}
+
+function movePlayer(x0,y0,x1,y1){
+  x0=x0??P.r; y0=y0??P.r; x1=x1??W-P.r; y1=y1??H-P.r;
+  if(keys['arrowup']   ||keys['w']) P.y-=P.spd;
+  if(keys['arrowdown'] ||keys['s']) P.y+=P.spd;
+  if(keys['arrowleft'] ||keys['a']) P.x-=P.spd;
+  if(keys['arrowright']||keys['d']) P.x+=P.spd;
+  P.x=clamp(P.x,x0,x1); P.y=clamp(P.y,y0,y1);
+}
+
+function chaseP(e,spd,walls){
+  const dx=P.x-e.x,dy=P.y-e.y,d=Math.sqrt(dx*dx+dy*dy); if(d<2)return;
+  const nx=e.x+dx/d*spd,ny=e.y+dy/d*spd;
+  if(!walls||!colAny(nx,e.y,14,walls)) e.x=clamp(nx,0,W);
+  if(!walls||!colAny(e.x,ny,14,walls)) e.y=clamp(ny,0,H);
+}
+
+function hitE(e){ return dist(P.x,P.y,e.x,e.y)<P.r+Math.max(e.w,e.h)/2; }
+
+function colAny(nx,ny,r,rects){
+  for(const f of rects) if(nx+r>f.x&&nx-r<f.x+f.w&&ny+r>f.y&&ny-r<f.y+f.h) return true;
+  return false;
+}
+
+function triggerGO(msg){ state='gameover'; setPhase(''); hideHP(); setDlg(msg+'\n\n[F5 para intentar de nuevo]'); }
+
+function rrect(x,y,w,h,r){
+  ctx.beginPath(); ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x+r,y); ctx.arcTo(x,y,x+r,y,r); ctx.closePath();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// FASE 1 — START
+// ═══════════════════════════════════════════════════════════════
+const mart={x:110,y:450,w:26,h:16,picked:false};
+const puer={x:760,y:360,w:34,h:100,dest:false};
+
+function initStart(){
+  P.x=60;P.y=430;P.spd=4; mart.picked=false; puer.dest=false;
+  setPhase('CASA DEL VECINO');
+  setDlg('VECINO... ¿ME DAS EL WIFI? 😤\nRecoge el cable 🔌 y rompe la puerta con ESPACIO.');
+  hideHP();
+}
+function updateStart(){
+  movePlayer();
+  if(!mart.picked&&dist(P.x,P.y,mart.x+13,mart.y+8)<P.r+20){ mart.picked=true; setDlg('Cable recogido 🔌 — Acércate a la puerta y presiona ESPACIO.'); }
+  if(mart.picked&&!puer.dest&&(keys[' ']||keys['space'])){
+    if(dist(P.x,P.y,puer.x+17,puer.y+50)<80){ puer.dest=true; setDlg('¡Puerta rota! ¡Pablo sale FURIOSO!'); setTimeout(()=>{state='chasing';initChasing();},700); }
+    else setDlg('Acércate más a la puerta marrón.');
+  }
+}
+function drawStart(){
+  ctx.fillStyle='#1e1830'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#2a2545'; ctx.fillRect(0,330,W,H-330);
+  ctx.fillStyle='#333'; ctx.fillRect(0,0,W,12); ctx.fillRect(0,0,12,H);
+  if(!mart.picked){ ctx.fillStyle='#f90'; ctx.fillRect(mart.x,mart.y,mart.w,mart.h); ctx.font='13px monospace'; ctx.fillText('🔌',mart.x+2,mart.y+12); }
+  if(!puer.dest){ ctx.fillStyle='#7b4a1e'; ctx.fillRect(puer.x,puer.y,puer.w,puer.h); ctx.fillStyle='#a0622e'; ctx.fillRect(puer.x+3,puer.y+3,puer.w-6,puer.h-6); ctx.fillStyle='#fc0'; ctx.beginPath(); ctx.arc(puer.x+puer.w-7,puer.y+puer.h/2,4,0,Math.PI*2); ctx.fill(); }
+  drawPlayer();
+  if(mart.picked){ ctx.fillStyle='#f90'; ctx.font='10px monospace'; ctx.fillText('🔌 Cable listo',10,H-6); }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// FASE 2 — CHASING
+// ═══════════════════════════════════════════════════════════════
+const pablo={x:700,y:200,w:36,h:36,color:'#4488ff',rays:[],rayCd:50};
+let chasingStart=0;
+const MAMA_DELAY=30000;
+
+function initChasing(){
+  pablo.x=700;pablo.y=200;pablo.rays=[];pablo.rayCd=50;
+  chasingStart=performance.now();
+  setPhase('HUYENDO DE PABLO'); setDlg('¡Corre! Pablo está furioso — Mamá llega en 30s...');
+}
+function updateChasing(){
+  movePlayer(); chaseP(pablo,2.3);
+  if(hitE(pablo)){ triggerGO('¡Pablo te atrapó!'); return; }
+  pablo.rayCd--;
+  if(pablo.rayCd<=0){ const a=Math.atan2(P.y-pablo.y,P.x-pablo.x); pablo.rays.push({x:pablo.x,y:pablo.y,a,spd:5.5,sz:9}); pablo.rayCd=52; }
+  for(let i=pablo.rays.length-1;i>=0;i--){
+    const r=pablo.rays[i]; r.x+=Math.cos(r.a)*r.spd; r.y+=Math.sin(r.a)*r.spd;
+    if(dist(r.x,r.y,P.x,P.y)<P.r+r.sz/2){ triggerGO('¡Un rayo de Pablo!'); return; }
+    if(r.x<0||r.x>W||r.y<0||r.y>H) pablo.rays.splice(i,1);
+  }
+  if(performance.now()-chasingStart>=MAMA_DELAY){ pablo.x=-999; pablo.rays=[]; state='momFight'; initMomFight(); }
+}
+function drawChasing(){
+  ctx.fillStyle='#0d1a0d'; ctx.fillRect(0,0,W,H);
+  pablo.rays.forEach(r=>{ ctx.fillStyle='#88ccff'; ctx.save(); ctx.translate(r.x,r.y); ctx.rotate(r.a); ctx.fillRect(-r.sz/2,-r.sz/2,r.sz,r.sz); ctx.restore(); });
+  drawEnemy(pablo,'Pablo 👨‍💼'); drawPlayer();
+  const left=Math.max(0,Math.ceil((MAMA_DELAY-(performance.now()-chasingStart))/1000));
+  const urgent=left<=5;
+  ctx.save(); ctx.globalAlpha=0.87; ctx.fillStyle=urgent?'#600':'#0d0d20';
+  rrect(W/2-120,8,240,54,10); ctx.fill(); ctx.globalAlpha=1; ctx.textAlign='center';
+  ctx.font='bold 11px monospace'; ctx.fillStyle='#fc0'; ctx.fillText('⚠ MAMÁ LLEGA EN:',W/2,27);
+  ctx.font=`bold ${urgent?28:22}px monospace`; ctx.fillStyle=urgent?'#f44':'white'; ctx.fillText(left+'s',W/2,55);
+  ctx.textAlign='left'; ctx.restore();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// FASE 3 — MOM FIGHT
+// ═══════════════════════════════════════════════════════════════
+const mama={x:400,y:80,w:38,h:38,color:'#ff69b4',health:4,maxHealth:4,chanclas:[],chCd:65};
+let lastHit=0;
+
+function initMomFight(){
+  mama.x=400;mama.y=80;mama.health=4;mama.chanclas=[];mama.chCd=65;
+  setPhase('PELEA VS MAMÁ'); setDlg('¡MAMÁ con la chancla! Pablo huyó 😂\nAcércate y ESPACIO para golpear.');
+  showHP('Salud de Mamá',4,4);
+}
+function updateMomFight(){
+  movePlayer(); chaseP(mama,1.9);
+  mama.chCd--; if(mama.chCd<=0){ const a=Math.atan2(P.y-mama.y,P.x-mama.x); mama.chanclas.push({x:mama.x,y:mama.y,a,spd:5,sz:11}); mama.chCd=58+Math.random()*20|0; }
+  for(let i=mama.chanclas.length-1;i>=0;i--){ const c=mama.chanclas[i]; c.x+=Math.cos(c.a)*c.spd; c.y+=Math.sin(c.a)*c.spd;
+    if(dist(c.x,c.y,P.x,P.y)<P.r+c.sz/2){ triggerGO('¡La chancla te alcanzó!'); return; }
+    if(c.x<0||c.x>W||c.y<0||c.y>H) mama.chanclas.splice(i,1);
+  }
+  if((keys[' ']||keys['space'])&&dist(P.x,P.y,mama.x,mama.y)<82){
+    const now=performance.now(); if(now-lastHit>850){ mama.health--; lastHit=now; showHP('Salud de Mamá',mama.health,mama.maxHealth); setDlg('¡Golpe! Mamá HP: '+mama.health+'/'+mama.maxHealth);
+      if(mama.health<=0){ hideHP(); setDlg('¡Mamá aturdida! ¡Corre a la calle!'); setTimeout(()=>{state='streetChase';initStreet();},1200); }
+    }
+  }
+}
+function drawMomFight(){
+  ctx.fillStyle='#0d0d20'; ctx.fillRect(0,0,W,H);
+  mama.chanclas.forEach(c=>{ ctx.fillStyle='#f90'; ctx.save(); ctx.translate(c.x,c.y); ctx.rotate(c.a+frame*0.1); ctx.fillRect(-c.sz/2,-c.sz/2,c.sz,c.sz); ctx.restore(); ctx.font='12px monospace'; ctx.fillText('👡',c.x-6,c.y+5); });
+  drawEnemy(mama,'MAMÁ 😡'); drawPlayer();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// FASE 4 — STREET CHASE
+// ═══════════════════════════════════════════════════════════════
+const LANE_Y=[140,215,290,365];
+const GOAL_X=770;
+let cars=[],carCd=0;
+let sM={x:400,y:50,w:38,h:38,projs:[]},sMCd=70;
+let spdBoost=0,stF=0,arrP=0;
+
+function initStreet(){
+  P.x=40;P.y=240;P.spd=4;spdBoost=0;
+  sM={x:400,y:50,w:38,h:38,projs:[]};sMCd=70;
+  cars=[];carCd=30;stF=0;arrP=0;
+  for(let i=0;i<5;i++) spawnCar(true);
+  setPhase('PERSECUCIÓN EN LA CALLE'); setDlg('¡Mamá te persigue! 🚗 Esquiva autos — corre para acelerar.\n⚡ Llega a la META → (escuela)'); hideHP();
+}
+function spawnCar(init){
+  const li=Math.floor(Math.random()*LANE_Y.length),r=Math.random()>0.5;
+  cars.push({x:init?(r?Math.random()*W:-60):(r?-85:W+85),y:LANE_Y[li],w:64,h:30,spd:(2.5+Math.random()*2.5)*(r?1:-1),color:['#e74c3c','#3498db','#2ecc71','#f1c40f','#9b59b6','#e67e22'][Math.random()*6|0]});
+}
+function updateStreet(){
+  stF++;arrP++;
+  const mv=keys['arrowleft']||keys['a']||keys['arrowright']||keys['d']||keys['arrowup']||keys['w']||keys['arrowdown']||keys['s'];
+  spdBoost=mv?Math.min(spdBoost+0.02,2.5):Math.max(spdBoost-0.05,0);
+  P.spd=4+spdBoost; movePlayer(P.r,115,W-P.r,H-P.r);
+  const mdx=P.x-sM.x; if(Math.abs(mdx)>4) sM.x+=mdx/Math.abs(mdx)*1.8;
+  sMCd--; if(sMCd<=0){ const a=Math.atan2(P.y-sM.y,P.x-sM.x),types=['chancla','zapato','sartenaso']; sM.projs.push({x:sM.x,y:sM.y,a,spd:5.5,sz:11,type:types[Math.random()*3|0]}); sMCd=45+Math.random()*28|0; }
+  for(let i=sM.projs.length-1;i>=0;i--){ const p=sM.projs[i]; p.x+=Math.cos(p.a)*p.spd; p.y+=Math.sin(p.a)*p.spd;
+    if(dist(p.x,p.y,P.x,P.y)<P.r+p.sz/2){ triggerGO('¡Mamá te tiró una '+p.type+'!'); return; }
+    if(p.x<-30||p.x>W+30||p.y<-30||p.y>H+30) sM.projs.splice(i,1);
+  }
+  carCd--; if(carCd<=0){ spawnCar(false); carCd=30+Math.random()*36|0; }
+  for(let i=cars.length-1;i>=0;i--){ const c=cars[i]; c.x+=c.spd;
+    if(P.x+P.r>c.x&&P.x-P.r<c.x+c.w&&P.y+P.r>c.y-c.h/2&&P.y-P.r<c.y+c.h/2){ triggerGO('¡Te atropelló un auto!'); return; }
+    if(c.x>W+130||c.x<-140) cars.splice(i,1);
+  }
+  if(P.x>GOAL_X){
+    state='schoolMaze3d';
+    setPhase(''); hideHP();
+    window._mazeCallback=function(){
+      canvas.style.display='block';
+      document.getElementById('ui').style.display='block';
+      if(window._mazeState==='win'){
+        state='brotherChase3d';
+        window._broCallback=function(){
+          canvas.style.display='block';
+          document.getElementById('ui').style.display='block';
+          if(window._broState==='win'){
+            state='win'; initWin();
+          } else {
+            state='gameover';
+            setDlg('¡Tu hermano te encontró y te quitó el WiFi! 📵\n\n[F5 para intentar de nuevo]');
+          }
+        };
+        window.enterBroMaze&&window.enterBroMaze();
+      } else {
+        state='gameover';
+        setDlg('¡El profe te atrapó! 📋 No trajiste la tarea.\n\n[F5 para intentar de nuevo]');
+      }
+    };
+    window.enter3DMaze&&window.enter3DMaze();
+  }
+}
+function drawStreet(){
+  ctx.fillStyle='#777'; ctx.fillRect(0,0,W,115);
+  ctx.fillStyle='#888'; ctx.fillRect(0,110,W,8);
+  ctx.fillStyle='#3a3a3a'; ctx.fillRect(0,118,W,H-118);
+  ctx.strokeStyle='#fc0'; ctx.setLineDash([22,14]); ctx.lineWidth=2;
+  [178,253,328].forEach(y=>{ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); });
+  ctx.setLineDash([]);
+  ctx.fillStyle='#0f8'; ctx.fillRect(GOAL_X,118,10,H-118);
+  const pulse=Math.sin(arrP*0.09)*8;
+  ctx.textAlign='center';
+  ctx.font=`bold ${22+pulse|0}px monospace`; ctx.fillStyle='#fe0'; ctx.fillText('▶▶▶',GOAL_X-55,H/2+pulse);
+  ctx.font='bold 12px monospace'; ctx.fillStyle='#0f8'; ctx.fillText('🏫 META →',GOAL_X-12,105+pulse*0.4);
+  ctx.textAlign='left';
+  cars.forEach(c=>{ ctx.fillStyle=c.color; ctx.fillRect(c.x,c.y-c.h/2,c.w,c.h); ctx.fillStyle='#cde'; ctx.fillRect(c.x+6,c.y-c.h/2+4,19,c.h-10); ctx.fillRect(c.x+36,c.y-c.h/2+4,19,c.h-10); ctx.fillStyle='#111'; ctx.fillRect(c.x+3,c.y+c.h/2-7,13,7); ctx.fillRect(c.x+46,c.y+c.h/2-7,13,7); });
+  const icons={chancla:'👡',zapato:'👟',sartenaso:'🍳'};
+  sM.projs.forEach(p=>{ ctx.fillStyle='#f69'; ctx.save(); ctx.translate(p.x,p.y); ctx.rotate(p.a+stF*0.25); ctx.fillRect(-p.sz/2,-p.sz/2,p.sz,p.sz); ctx.restore(); ctx.font='12px monospace'; ctx.fillText(icons[p.type]||'💥',p.x-6,p.y+5); });
+  ctx.fillStyle='#f14'; ctx.fillRect(sM.x-19,sM.y-19,38,38);
+  const ang=Math.atan2(P.y-sM.y,P.x-sM.x); ctx.fillStyle='#111'; ctx.beginPath();
+  ctx.arc(sM.x-7+Math.cos(ang)*7,sM.y-7+Math.sin(ang)*7,3.5,0,Math.PI*2);
+  ctx.arc(sM.x+7+Math.cos(ang)*7,sM.y-7+Math.sin(ang)*7,3.5,0,Math.PI*2); ctx.fill();
+  ctx.font='9px monospace'; ctx.fillStyle='white'; ctx.textAlign='center'; ctx.fillText('MAMÁ 😤',sM.x,sM.y-25); ctx.textAlign='left';
+  drawPlayer();
+  const sp=(spdBoost/2.5)*100;
+  ctx.fillStyle='#222'; ctx.fillRect(10,H-24,130,13);
+  ctx.fillStyle=sp>70?'#f44':sp>40?'#fc0':'#4e4';
+  ctx.fillRect(10,H-24,sp*1.3,13);
+  ctx.fillStyle='white'; ctx.font='9px monospace'; ctx.fillText('⚡ VELOCIDAD',13,H-14);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// WIN & GAMEOVER (2D)
+// ═══════════════════════════════════════════════════════════════
+let winFrame=0;
+let fireworks=[];
+let rockets=[];
+
+function spawnRocket(){
+  const colors=['#ff4466','#ffcc00','#44ffaa','#4488ff','#ff88ff','#ff8844','#88ffff','#ffffff'];
+  const x=80+Math.random()*(W-160);
+  rockets.push({x,y:H+10,tx:x+(Math.random()-0.5)*120,ty:60+Math.random()*(H*0.5),spd:8+Math.random()*5,color:colors[Math.random()*colors.length|0],trail:[],exploded:false});
+}
+function spawnBurst(x,y,color){
+  const colors2=['#ff4466','#ffcc00','#44ffaa','#4488ff','#ff88ff','#ff8844','#88ffff','#fff'];
+  const count=40+Math.random()*20|0;
+  const particles=[];
+  for(let i=0;i<count;i++){
+    const ang=Math.random()*Math.PI*2,spd=1.5+Math.random()*6;
+    const col=Math.random()<0.3?colors2[Math.random()*colors2.length|0]:color;
+    particles.push({x,y,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd,life:1,maxLife:0.7+Math.random()*0.5,col,size:1.8+Math.random()*2});
+  }
+  fireworks.push({particles});
+}
+function initWin(){
+  winFrame=0; fireworks=[]; rockets=[]; setPhase(''); hideHP();
+  setDlg('🔒 ¡Cuarto cerrado con llave!\n📶 WiFi del hermano: CONECTADO AL 100%\n\n¡GANASTE LA ODISEA DEL WIFI! 🎉');
+}
+function updateWin(){
+  winFrame++;
+  if(winFrame%22===0) spawnRocket();
+  for(let i=rockets.length-1;i>=0;i--){
+    const r=rockets[i]; if(r.exploded){rockets.splice(i,1);continue;}
+    const dx=r.tx-r.x,dy=r.ty-r.y,d=Math.sqrt(dx*dx+dy*dy);
+    if(d<10){spawnBurst(r.x,r.y,r.color);r.exploded=true;}
+    else{r.trail.push({x:r.x,y:r.y,life:1});r.x+=dx/d*r.spd;r.y+=dy/d*r.spd;}
+    r.trail.forEach(t=>t.life-=0.07); r.trail=r.trail.filter(t=>t.life>0);
+  }
+  fireworks.forEach(fw=>{
+    fw.particles.forEach(p=>{ p.x+=p.vx; p.y+=p.vy; p.vy+=0.07; p.vx*=0.97; p.vy*=0.97; p.life-=0.013/p.maxLife; });
+  });
+  fireworks=fireworks.filter(fw=>fw.particles.some(p=>p.life>0));
+}
+function drawWin(){
+  ctx.fillStyle='#020208'; ctx.fillRect(0,0,W,H);
+  for(let i=0;i<70;i++){
+    const sx=(Math.sin(i*83.1)*0.5+0.5)*W,sy=(Math.sin(i*47.3)*0.5+0.5)*H;
+    ctx.fillStyle=`rgba(255,255,255,${0.2+Math.sin(winFrame*0.05+i)*0.25})`; ctx.beginPath(); ctx.arc(sx,sy,1,0,Math.PI*2); ctx.fill();
+  }
+  rockets.forEach(r=>{ r.trail.forEach(t=>{ ctx.globalAlpha=t.life*0.7; ctx.fillStyle=r.color; ctx.beginPath(); ctx.arc(t.x,t.y,2,0,Math.PI*2); ctx.fill(); }); ctx.globalAlpha=1; ctx.fillStyle=r.color; ctx.beginPath(); ctx.arc(r.x,r.y,3,0,Math.PI*2); ctx.fill(); });
+  ctx.globalAlpha=1;
+  fireworks.forEach(fw=>{ fw.particles.forEach(p=>{ if(p.life<=0)return; ctx.globalAlpha=Math.min(1,p.life*1.5); ctx.fillStyle=p.col; ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,Math.PI*2); ctx.fill(); ctx.globalAlpha=Math.min(1,p.life*0.6); ctx.beginPath(); ctx.arc(p.x-p.vx*2,p.y-p.vy*2,p.size*0.5,0,Math.PI*2); ctx.fill(); }); });
+  ctx.globalAlpha=1; ctx.textAlign='center';
+  const bounce=Math.sin(winFrame*0.08)*6;
+  ctx.font=`bold ${56+bounce|0}px monospace`; ctx.fillStyle='#fc0'; ctx.shadowColor='#f80'; ctx.shadowBlur=30;
+  ctx.fillText('¡GANASTE!',W/2,H/2-48+bounce*0.5); ctx.shadowBlur=0;
+  ctx.font='22px monospace'; ctx.fillStyle='#0f8'; ctx.shadowColor='#0f8'; ctx.shadowBlur=12;
+  ctx.fillText('📶 WIFI CONECTADO 📶',W/2,H/2+10); ctx.shadowBlur=0;
+  ctx.font='13px monospace'; ctx.fillStyle='#888'; ctx.fillText('(F5 para jugar de nuevo)',W/2,H/2+52);
+  ctx.textAlign='left';
+}
+function drawGameOver(){
+  ctx.fillStyle='#080000'; ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center';
+  ctx.font='bold 54px monospace'; ctx.fillStyle='#cc0000'; ctx.shadowColor='#f00'; ctx.shadowBlur=18;
+  ctx.fillText('GAME OVER',W/2,H/2-26); ctx.shadowBlur=0;
+  ctx.font='14px monospace'; ctx.fillStyle='#777';
+  ctx.fillText('F5 para intentar de nuevo',W/2,H/2+22); ctx.textAlign='left';
+}
+
+// ═══════════════════════════════════════════════════════════════
+// LOOP 2D
+// ═══════════════════════════════════════════════════════════════
+function update(){
+  frame++;
+  if(state==='start')          updateStart();
+  else if(state==='chasing')   updateChasing();
+  else if(state==='momFight')  updateMomFight();
+  else if(state==='streetChase') updateStreet();
+  else if(state==='win')       updateWin();
+}
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  if(state==='start')          drawStart();
+  else if(state==='chasing')   drawChasing();
+  else if(state==='momFight')  drawMomFight();
+  else if(state==='streetChase') drawStreet();
+  else if(state==='win')       drawWin();
+  else if(state==='gameover')  drawGameOver();
+}
+function loop2d(){ if(state!=='schoolMaze3d'&&state!=='brotherChase3d'){ update(); draw(); } requestAnimationFrame(loop2d); }
+initStart(); loop2d();
+</script>
+
+<!-- ══════════════════════════════════════════════════════════
+     FASE 3D — LABERINTO ESCUELA
+     ══════════════════════════════════════════════════════════ -->
+<div id="maze3d" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;z-index:100;background:#111122;overflow:hidden">
+  <canvas id="m3d-canvas" style="position:absolute;top:0;left:0;width:100%;height:100%;z-index:1"></canvas>
+  <div style="position:absolute;top:0;left:0;width:100%;text-align:center;color:#ffcc00;font-size:12px;letter-spacing:3px;padding:5px;background:rgba(0,0,0,0.55);font-family:monospace;z-index:5;pointer-events:none">— LABERINTO DE LA ESCUELA — 3D —</div>
+  <div style="position:absolute;top:26px;left:0;width:100%;display:flex;justify-content:space-between;padding:5px 14px;font-family:monospace;z-index:5;pointer-events:none">
+    <span id="m3d-nb" style="color:#fc0;font-size:13px;font-weight:bold">📓 0 / 4 cuadernos</span>
+    <span id="m3d-exit" style="color:#0f8;font-size:13px;font-weight:bold;visibility:hidden">🚪 ¡SALIDA ABIERTA!</span>
+  </div>
+  <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:rgba(255,255,255,0.6);font-size:24px;pointer-events:none;z-index:5">+</div>
+  <canvas id="m3d-mini" width="110" height="100" style="position:absolute;bottom:58px;right:10px;z-index:5;border:1px solid #444;border-radius:4px"></canvas>
+  <div id="m3d-dlg" style="position:absolute;bottom:0;left:0;width:100%;background:rgba(10,10,40,0.9);color:white;font-size:13px;padding:9px 16px;font-family:monospace;z-index:5;pointer-events:none">Recoge 4 cuadernos 📓 en las aulas y encuentra la salida 🚪 — Click para capturar el mouse</div>
+  <div style="position:absolute;bottom:56px;left:10px;color:#555;font-size:10px;font-family:monospace;background:rgba(0,0,0,0.55);padding:5px 7px;border-radius:5px;z-index:5;pointer-events:none">WASD / Flechas · Mouse = girar · Click = capturar</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     FASE 3D — CASA DEL HERMANO
+     ══════════════════════════════════════════════════════════ -->
+<div id="bro3d" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;z-index:100;background:#0a0810;overflow:hidden">
+  <canvas id="b3d-canvas" style="position:absolute;top:0;left:0;width:100%;height:100%;z-index:1"></canvas>
+  <div style="position:absolute;top:0;left:0;width:100%;text-align:center;color:#22aa44;font-size:12px;letter-spacing:3px;padding:5px;background:rgba(0,0,0,0.7);font-family:monospace;z-index:5;pointer-events:none">— TU CASA — <span id="b3d-floorname">PLANTA BAJA</span> —</div>
+  <div style="position:absolute;top:26px;left:0;width:100%;display:flex;justify-content:space-between;padding:5px 14px;font-family:monospace;z-index:5;pointer-events:none">
+    <span id="b3d-key" style="color:#fc0;font-size:13px;font-weight:bold">🔑 La llave está escondida en la casa</span>
+    <span id="b3d-warn" style="color:#f44;font-size:13px;font-weight:bold;visibility:hidden">⚠ ¡HERMANO CERCA!</span>
+  </div>
+  <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:rgba(255,255,255,0.7);font-size:22px;pointer-events:none;z-index:5">+</div>
+  <div id="b3d-dlg" style="position:absolute;bottom:0;left:0;width:100%;background:rgba(5,5,20,0.92);color:white;font-size:13px;padding:9px 16px;font-family:monospace;z-index:5;pointer-events:none">Robaste el WiFi del hermano 😈 — Busca la 🔑 por toda la casa (sin mapa) y enciérrate en tu dormitorio 🚪 — Click = capturar mouse</div>
+  <div style="position:absolute;bottom:56px;left:10px;color:#444;font-size:10px;font-family:monospace;background:rgba(0,0,0,0.6);padding:5px 7px;border-radius:5px;z-index:5;pointer-events:none">WASD · Mouse=girar · Camina hasta las escaleras para subir/bajar · E=abrir puertas · C=esconderse</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+
+// ══════════════════════════════════════════
+// FASE 3D — LABERINTO ESCUELA
+// ══════════════════════════════════════════
+function init3D(){
+  if(typeof THREE === 'undefined'){ setTimeout(init3D,100); return; }
+
+  const COLS=20,ROWS=16,CELL=4;
+  const GRID=[
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,1,0,0,0,0,0,1,0,0,0,1,0,0,0,0,1],
+    [1,0,1,0,1,0,1,1,0,1,1,0,1,0,1,0,1,1,0,1],
+    [1,0,1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,1],
+    [1,0,1,1,1,1,0,1,1,1,0,1,1,1,0,1,0,1,0,1],
+    [1,0,0,0,1,0,0,0,0,1,0,0,1,0,0,0,0,1,0,1],
+    [1,1,1,0,1,0,1,1,0,1,1,0,1,0,1,1,0,0,0,1],
+    [1,0,0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,1,0,1],
+    [1,0,1,1,0,1,1,0,1,1,1,0,1,1,1,0,1,1,0,1],
+    [1,0,0,1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,1],
+    [1,1,0,1,1,1,0,1,1,0,1,1,1,0,1,0,0,1,0,1],
+    [1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,1],
+    [1,0,1,1,1,0,1,1,0,1,1,0,1,1,0,1,0,1,0,1],
+    [1,0,0,0,1,0,0,0,0,1,0,0,0,1,0,0,0,0,0,1],
+    [1,1,1,0,1,0,1,1,0,1,0,1,0,1,1,1,0,1,0,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  ];
+  const isFree=(c,r)=>r>=0&&r<ROWS&&c>=0&&c<COLS&&GRID[r][c]===0;
+  const EXIT_C=18,EXIT_R=1;
+  const NB_CELLS=[[5,3],[12,3],[3,11],[10,3]]; // Celdas libres verificadas en el mapa
+
+  const c3=document.getElementById('m3d-canvas');
+  const renderer3=new THREE.WebGLRenderer({canvas:c3,antialias:true});
+  renderer3.setPixelRatio(Math.min(devicePixelRatio,2));
+  renderer3.shadowMap.enabled=true;
+  renderer3.setSize(window.innerWidth,window.innerHeight);
+
+  const scene=new THREE.Scene();
+  scene.background=new THREE.Color(0x111122);
+  scene.fog=new THREE.Fog(0x111122,8,26);
+
+  const cam3=new THREE.PerspectiveCamera(75,window.innerWidth/window.innerHeight,0.1,60);
+  cam3.position.set(CELL*1+CELL/2,1.6,CELL*1+CELL/2);
+
+  window.addEventListener('resize',()=>{ if(document.getElementById('maze3d').style.display==='none')return; cam3.aspect=window.innerWidth/window.innerHeight; cam3.updateProjectionMatrix(); renderer3.setSize(window.innerWidth,window.innerHeight); });
+
+  scene.add(new THREE.AmbientLight(0x223355,0.5));
+  const flash=new THREE.SpotLight(0xffffff,2.8,20,Math.PI/5.5,0.4,1.2);
+  flash.castShadow=true;
+  cam3.add(flash); flash.target.position.set(0,0,-1); cam3.add(flash.target); scene.add(cam3);
+  for(let r=1;r<ROWS-1;r+=3) for(let c=1;c<COLS-1;c+=3){
+    if(!isFree(c,r)) continue;
+    const pl=new THREE.PointLight(0x4466bb,0.4,7);
+    pl.position.set(c*CELL+CELL/2,2.8,r*CELL+CELL/2); scene.add(pl);
+  }
+
+  const wallMat=new THREE.MeshLambertMaterial({color:0x1a3388});
+  const floorMat=new THREE.MeshLambertMaterial({color:0x887766});
+  const ceilMat=new THREE.MeshLambertMaterial({color:0x334466});
+  const exitLkMat=new THREE.MeshLambertMaterial({color:0x882222,emissive:0x220000});
+  const exitOpMat=new THREE.MeshLambertMaterial({color:0x008844,emissive:0x003322});
+
+  const fg=new THREE.PlaneGeometry(COLS*CELL,ROWS*CELL);
+  const fl=new THREE.Mesh(fg,floorMat); fl.rotation.x=-Math.PI/2; fl.position.set(COLS*CELL/2,0,ROWS*CELL/2); fl.receiveShadow=true; scene.add(fl);
+  const ce=new THREE.Mesh(fg.clone(),ceilMat); ce.rotation.x=Math.PI/2; ce.position.set(COLS*CELL/2,3,ROWS*CELL/2); scene.add(ce);
+
+  const wg=new THREE.BoxGeometry(CELL,3,CELL);
+  for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) if(GRID[r][c]===1){
+    const m=new THREE.Mesh(wg,wallMat); m.position.set(c*CELL+CELL/2,1.5,r*CELL+CELL/2); m.castShadow=m.receiveShadow=true; scene.add(m);
+  }
+
+  const doorMesh=new THREE.Mesh(new THREE.BoxGeometry(CELL,3,0.25),exitLkMat);
+  doorMesh.position.set(EXIT_C*CELL+CELL/2,1.5,EXIT_R*CELL+CELL/2); scene.add(doorMesh);
+  const signMesh=new THREE.Mesh(new THREE.BoxGeometry(1.4,0.5,0.1),new THREE.MeshLambertMaterial({color:0x00cc44,emissive:0x004411}));
+  signMesh.position.set(EXIT_C*CELL+CELL/2,2.8,EXIT_R*CELL+CELL/2-0.2); scene.add(signMesh);
+
+  // Decoración escolar
+  const lockerMatA=new THREE.MeshLambertMaterial({color:0x2266cc});
+  const lockerMatB=new THREE.MeshLambertMaterial({color:0xcc4422});
+  const deskMat=new THREE.MeshLambertMaterial({color:0x8a6a3a});
+  const boardMat=new THREE.MeshLambertMaterial({color:0x0a3a1a});
+  const tileMatA=new THREE.MeshLambertMaterial({color:0x9a8a76});
+  const tileMatB=new THREE.MeshLambertMaterial({color:0x847460});
+
+  for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) if(GRID[r][c]===0){
+    const tile=new THREE.Mesh(new THREE.PlaneGeometry(CELL*0.96,CELL*0.96),(r+c)%2===0?tileMatA:tileMatB);
+    tile.rotation.x=-Math.PI/2; tile.position.set(c*CELL+CELL/2,0.02,r*CELL+CELL/2); scene.add(tile);
+  }
+
+  const lockerGeo=new THREE.BoxGeometry(0.4,1.5,1.7);
+  let lockerToggle=0;
+  for(let r=1;r<ROWS-1;r++) for(let c=1;c<COLS-1;c++){
+    if(GRID[r][c]!==1) continue;
+    if(isFree(c,r-1)&&isFree(c,r+1)&&(r+c)%2===0){
+      const side=isFree(c-1,r)?-1:(isFree(c+1,r)?1:0);
+      if(side===0) continue;
+      const lk=new THREE.Mesh(lockerGeo,lockerToggle%2===0?lockerMatA:lockerMatB); lockerToggle++;
+      lk.position.set(c*CELL+CELL/2+side*(CELL/2-0.25),0.75,r*CELL+CELL/2);
+      scene.add(lk);
+    }
+  }
+
+  for(let r=1;r<ROWS-1;r+=2) for(let c=1;c<COLS-1;c+=2){
+    if(!isFree(c,r)) continue;
+    const tube=new THREE.Mesh(new THREE.BoxGeometry(2.2,0.1,0.35),new THREE.MeshLambertMaterial({color:0xffffff,emissive:0x888866}));
+    tube.position.set(c*CELL+CELL/2,2.85,r*CELL+CELL/2); scene.add(tube);
+    const tubeLight=new THREE.PointLight(0xfff4dd,0.55,6); tubeLight.position.set(c*CELL+CELL/2,2.6,r*CELL+CELL/2); scene.add(tubeLight);
+  }
+
+  const CLASSROOM_SPOTS=[[5,3],[12,3],[3,11],[15,9]];
+  CLASSROOM_SPOTS.forEach(([cc,cr])=>{
+    if(!isFree(cc,cr)) return;
+    const board=new THREE.Mesh(new THREE.BoxGeometry(2.2,1.1,0.08),boardMat);
+    board.position.set(cc*CELL+CELL/2,1.7,cr*CELL+0.25); scene.add(board);
+    for(let i=0;i<3;i++){
+      const desk=new THREE.Mesh(new THREE.BoxGeometry(0.85,0.55,0.55),deskMat);
+      desk.position.set(cc*CELL+0.8+i*1.2,0.28,cr*CELL+2); scene.add(desk);
+    }
+  });
+
+  const banner=new THREE.Mesh(new THREE.BoxGeometry(2.6,0.6,0.1),new THREE.MeshLambertMaterial({color:0x224488,emissive:0x0a1530}));
+  banner.position.set(CELL*1+CELL/2,2.6,CELL*1+0.1); scene.add(banner);
+
+  const nbGeo=new THREE.BoxGeometry(0.55,0.75,0.06);
+  const notebooks3=NB_CELLS.map(([c,r])=>{
+    const mat=new THREE.MeshLambertMaterial({color:0xffcc00,emissive:0x443300});
+    const m=new THREE.Mesh(nbGeo,mat); m.position.set(c*CELL+CELL/2,0.6,r*CELL+CELL/2);
+    m.userData={c,r,collected:false};
+    const pl=new THREE.PointLight(0xffcc00,1.1,4); pl.position.copy(m.position); scene.add(pl);
+    m.userData.light=pl; scene.add(m); return m;
+  });
+
+  const profeG=new THREE.Group();
+  profeG.add(new THREE.Mesh(new THREE.BoxGeometry(0.7,1.6,0.4),new THREE.MeshLambertMaterial({color:0x8b4513})));
+  const ph=new THREE.Mesh(new THREE.SphereGeometry(0.28,8,8),new THREE.MeshLambertMaterial({color:0xf0c090})); ph.position.y=1.08; profeG.add(ph);
+  const em2=new THREE.MeshLambertMaterial({color:0x111111});
+  const eg2=new THREE.SphereGeometry(0.06,6,6);
+  const el2=new THREE.Mesh(eg2,em2); el2.position.set(-0.1,1.1,-0.25); profeG.add(el2);
+  const er2=new THREE.Mesh(eg2,em2); er2.position.set(0.1,1.1,-0.25); profeG.add(er2);
+  profeG.position.set(CELL*18+CELL/2,0.8,CELL*14+CELL/2); scene.add(profeG);
+
+  function bfs3(sc,sr,tc,tr){
+    if(sc===tc&&sr===tr) return [];
+    const vis=Array.from({length:ROWS},()=>new Array(COLS).fill(false));
+    const prev=Array.from({length:ROWS},()=>new Array(COLS).fill(null));
+    const q=[[sr,sc]]; vis[sr][sc]=true;
+    const dirs=[[0,1],[0,-1],[1,0],[-1,0]];
+    while(q.length){
+      const[r,c]=q.shift();
+      if(r===tr&&c===tc){
+        const path=[]; let cr=r,cc=c;
+        while(prev[cr][cc]){const[pr,pc]=prev[cr][cc];path.unshift([cr,cc]);cr=pr;cc=pc;}
+        return path;
+      }
+      for(const[dr,dc] of dirs){const nr=r+dr,nc=c+dc; if(isFree(nc,nr)&&!vis[nr][nc]){vis[nr][nc]=true;prev[nr][nc]=[r,c];q.push([nr,nc]);}}
+    }
+    return [];
+  }
+  let profePath3=[],profeBFS3t=0;
+
+  function colWall(x,z){
+    const pc=Math.floor(x/CELL),pr=Math.floor(z/CELL);
+    for(let dr=-1;dr<=1;dr++) for(let dc=-1;dc<=1;dc++){
+      const r=pr+dr,c=pc+dc; if(r<0||r>=ROWS||c<0||c>=COLS) continue;
+      if(GRID[r][c]===1){
+        const wx=c*CELL,wz=r*CELL;
+        if(x>wx+0.3&&x<wx+CELL-0.3&&z>wz+0.3&&z<wz+CELL-0.3) return true;
+      }
+    }
+    return false;
+  }
+
+  const mmC3=document.getElementById('m3d-mini');
+  const mmX3=mmC3.getContext('2d');
+  const MM3=5;
+  function drawMM3(){
+    mmX3.fillStyle='rgba(0,0,0,0.75)'; mmX3.fillRect(0,0,110,100);
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++){
+      mmX3.fillStyle=GRID[r][c]===1?'#2244aa':'#444';
+      mmX3.fillRect(c*MM3+2,r*MM3+2,MM3-0.5,MM3-0.5);
+    }
+    notebooks3.forEach(nb=>{ if(nb.userData.collected)return; mmX3.fillStyle='#fc0'; mmX3.fillRect(nb.userData.c*MM3+2,nb.userData.r*MM3+2,MM3,MM3); });
+    mmX3.fillStyle=exitOpen3?'#0f8':'#f44'; mmX3.fillRect(EXIT_C*MM3+2,EXIT_R*MM3+2,MM3+1,MM3+1);
+    const px=Math.floor(cam3.position.x/CELL),pz=Math.floor(cam3.position.z/CELL);
+    mmX3.fillStyle='white'; mmX3.fillRect(px*MM3+2,pz*MM3+2,MM3+1,MM3+1);
+    mmX3.strokeStyle='white'; mmX3.lineWidth=1.5; mmX3.beginPath();
+    mmX3.moveTo(px*MM3+MM3/2+2,pz*MM3+MM3/2+2);
+    mmX3.lineTo(px*MM3+MM3/2+2+Math.sin(yaw3)*8,pz*MM3+MM3/2+2-Math.cos(yaw3)*8); mmX3.stroke();
+    const qx=Math.floor(profeG.position.x/CELL),qz=Math.floor(profeG.position.z/CELL);
+    mmX3.fillStyle='#f44'; mmX3.fillRect(qx*MM3+2,qz*MM3+2,MM3+1,MM3+1);
+  }
+
+  let yaw3=0,pitch3=0,exitOpen3=false,nb3found=0,m3frame=0,bobT3=0,locked3=false;
+  const keys3={};
+  const nbHUD3=document.getElementById('m3d-nb');
+  const exitHUD3=document.getElementById('m3d-exit');
+  const dlg3=document.getElementById('m3d-dlg');
+
+  window.addEventListener('keydown',e=>{ keys3[e.code]=true; e.preventDefault(); },{passive:false});
+  window.addEventListener('keyup',e=>{ keys3[e.code]=false; });
+  document.addEventListener('pointerlockchange',()=>{ locked3=!!document.pointerLockElement; });
+  document.addEventListener('mousemove',e=>{ if(!locked3)return; yaw3-=e.movementX*0.002; pitch3=Math.max(-0.4,Math.min(0.4,pitch3-e.movementY*0.002)); });
+  c3.addEventListener('click',()=>{ if(document.getElementById('maze3d').style.display!=='none') c3.requestPointerLock(); });
+
+  let lastT=performance.now();
+
+  function exit3D(won){
+    if(document.exitPointerLock) document.exitPointerLock();
+    document.getElementById('maze3d').style.display='none';
+    window._mazeState=won?'win':'lose';
+    window._mazeCallback&&window._mazeCallback();
+  }
+
+  function loop3d(){
+    if(document.getElementById('maze3d').style.display==='none') return;
+    requestAnimationFrame(loop3d);
+    const now=performance.now();
+    const dt=Math.min((now-lastT)/1000,0.05); lastT=now;
+    m3frame++;
+    const spd=5*dt;
+    let dx=0,dz=0;
+    if(keys3['KeyW']||keys3['ArrowUp']) dz-=1;
+    if(keys3['KeyS']||keys3['ArrowDown']) dz+=1;
+    if(keys3['KeyA']||keys3['ArrowLeft']) dx-=1;
+    if(keys3['KeyD']||keys3['ArrowRight']) dx+=1;
+    const len=Math.sqrt(dx*dx+dz*dz); if(len>0){dx/=len;dz/=len;}
+    const mx=(dx*Math.cos(yaw3)+dz*Math.sin(yaw3))*spd;
+    const mz=(-dx*Math.sin(yaw3)+dz*Math.cos(yaw3))*spd;
+    const moving=len>0; bobT3+=moving?dt*5:0;
+    cam3.position.y=1.6+Math.sin(bobT3)*0.045;
+    const nx=cam3.position.x+mx,nz=cam3.position.z+mz;
+    if(!colWall(nx,cam3.position.z)) cam3.position.x=Math.max(0.4,Math.min(COLS*CELL-0.4,nx));
+    if(!colWall(cam3.position.x,nz)) cam3.position.z=Math.max(0.4,Math.min(ROWS*CELL-0.4,nz));
+    cam3.rotation.order='YXZ'; cam3.rotation.y=yaw3; cam3.rotation.x=pitch3;
+
+    notebooks3.forEach(nb=>{
+      if(nb.userData.collected)return;
+      nb.rotation.y+=dt*2.2; nb.position.y=0.6+Math.sin(m3frame*0.05)*0.12;
+      const d=Math.sqrt((cam3.position.x-nb.position.x)**2+(cam3.position.z-nb.position.z)**2);
+      if(d<2.0){ // Rango ampliado para facilitar la obtención
+        nb.userData.collected=true; nb.visible=false; nb.userData.light.intensity=0;
+        nb3found++; nbHUD3.textContent='📓 '+nb3found+' / 4 cuadernos';
+        if(nb3found>=4){ exitOpen3=true; doorMesh.material=exitOpMat; exitHUD3.style.visibility='visible'; dlg3.textContent='📚 ¡4 cuadernos! La salida 🚪 está ABIERTA — ¡Corre!'; }
+        else dlg3.textContent='📓 Cuaderno '+nb3found+'/4. ¡Sigue buscando!';
+      }
+    });
+
+    if(exitOpen3){
+      const glow=0.45+Math.sin(m3frame*0.09)*0.45;
+      exitOpMat.emissive.setRGB(0,glow*0.35,glow*0.18);
+      signMesh.material.emissive.setRGB(0,glow*0.45,glow*0.22);
+      const epd=Math.sqrt((cam3.position.x-(EXIT_C*CELL+CELL/2))**2+(cam3.position.z-(EXIT_R*CELL+CELL/2))**2);
+      if(epd<2.6){ exit3D(true); return; }
+    }
+
+    profeBFS3t+=dt;
+    if(profeBFS3t>0.5){
+      profeBFS3t=0;
+      const sc=Math.floor(profeG.position.x/CELL),sr=Math.floor(profeG.position.z/CELL);
+      const tc=Math.floor(cam3.position.x/CELL),tr=Math.floor(cam3.position.z/CELL);
+      profePath3=bfs3(sc,sr,tc,tr);
+    }
+    const pspd=2.1*dt;
+    if(profePath3.length>0){
+      const[tr,tc]=profePath3[0];
+      const tx=tc*CELL+CELL/2,tz=tr*CELL+CELL/2;
+      const pdx=tx-profeG.position.x,pdz=tz-profeG.position.z;
+      const pd=Math.sqrt(pdx*pdx+pdz*pdz);
+      if(pd<pspd+0.1){profeG.position.x=tx;profeG.position.z=tz;profePath3.shift();}
+      else{profeG.position.x+=pdx/pd*pspd;profeG.position.z+=pdz/pd*pspd;}
+      profeG.rotation.y=Math.atan2(pdx,pdz)+Math.PI;
+      profeG.position.y=0.8+Math.abs(Math.sin(m3frame*0.22))*0.06;
+    }
+
+    const dp=Math.sqrt((cam3.position.x-profeG.position.x)**2+(cam3.position.z-profeG.position.z)**2);
+    if(dp<1.15){ exit3D(false); return; }
+    if(dp<5){ const v=(5-dp)/5; flash.color.setRGB(1,1-v*0.85,1-v*0.85); if(m3frame%70===0) dlg3.textContent='⚠ ¡El profe está cerca! '+Math.round(dp)+'m'; }
+    else flash.color.setRGB(1,1,1);
+
+    drawMM3();
+    renderer3.render(scene,cam3);
+  }
+
+  window.enter3DMaze=function(){
+    document.getElementById('maze3d').style.display='block';
+    document.getElementById('gameCanvas').style.display='none';
+    document.getElementById('ui').style.display='none';
+    cam3.position.set(CELL*1+CELL/2,1.6,CELL*1+CELL/2);
+    yaw3=0; pitch3=0; exitOpen3=false; nb3found=0; m3frame=0; bobT3=0;
+    profePath3=[]; profeBFS3t=0;
+    profeG.position.set(CELL*18+CELL/2,0.8,CELL*14+CELL/2);
+    notebooks3.forEach(nb=>{nb.userData.collected=false;nb.visible=true;nb.userData.light.intensity=1.1;});
+    doorMesh.material=exitLkMat; exitHUD3.style.visibility='hidden';
+    nbHUD3.textContent='📓 0 / 4 cuadernos';
+    dlg3.textContent='¡Sin tarea! El profe te persigue 😠 — Recoge 4 📓 en las aulas y encuentra la salida 🚪 — Click para capturar el mouse';
+    lastT=performance.now();
+    renderer3.setSize(window.innerWidth,window.innerHeight);
+    cam3.aspect=window.innerWidth/window.innerHeight; cam3.updateProjectionMatrix();
+    setTimeout(()=>{ c3.requestPointerLock(); },200);
+    loop3d();
+  };
+}
+
+// ══════════════════════════════════════════
+// FASE 3D — CASA DEL HERMANO
+// ══════════════════════════════════════════
+function initBro3D(){
+  if(typeof THREE === 'undefined'){ setTimeout(initBro3D,100); return; }
+
+  const CELL=4, COLS=20, ROWS=10;
+  const FLOOR_NAMES=['SÓTANO','PLANTA BAJA','ÁTICO'];
+
+  const GRID0=[
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,1,1,1,1,1],
+    [1,0,1,0,1,0,1,0,1,0,1,0,1,0,0,0,0,0,0,1],
+    [1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  ];
+  const GRID1=[
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,0,0,0,0,1,0,0,1,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,1,0,0,1,0,0,0,0,0,0,0,1],
+    [1,1,1,1,1,1,1,1,1,0,0,1,1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1,1,0,0,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,0,0,0,0,1,0,0,1,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,1,0,0,1,0,0,0,0,0,0,0,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  ];
+  const GRID2=[
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  ];
+  const GRIDS=[GRID0,GRID1,GRID2];
+
+  const STAIRS=[ {c:9,r:2,aFloor:0,bFloor:1}, {c:10,r:7,aFloor:1,bFloor:2} ];
+  STAIRS.forEach(st=>{ GRIDS[st.aFloor][ROWS-1][st.c]=0; GRIDS[st.bFloor][0][st.c]=0; });
+
+  const DOOR_C=11, DOOR_R=7;
+  const KEY_SPOTS=[ {c:17,r:7,floor:0}, {c:3,r:3,floor:2} ];
+
+  const DOORS=[
+    {c:8, r:2,floor:1,locked:false},
+    {c:11,r:2,floor:1,locked:false},
+    {c:8, r:7,floor:1,locked:false},
+    {c:15,r:7,floor:0,locked:false},
+    {c:DOOR_C,r:DOOR_R,floor:1,locked:true,isFinal:true},
+  ].map(d=>({...d,open:false}));
+
+  const zOff=f=>f*ROWS*CELL;
+  const cx=c=>c*CELL+CELL/2;
+  const cz=(f,r)=>zOff(f)+r*CELL+CELL/2;
+  const floorOfZ=z=>Math.max(0,Math.min(2,Math.floor(z/(ROWS*CELL))));
+
+  const cb=document.getElementById('b3d-canvas');
+  const rendererB=new THREE.WebGLRenderer({canvas:cb,antialias:false});
+  rendererB.setPixelRatio(Math.min(devicePixelRatio,1.5));
+  rendererB.setSize(window.innerWidth,window.innerHeight);
+
+  const sceneB=new THREE.Scene();
+  sceneB.background=new THREE.Color(0x1b1812);
+  sceneB.fog=new THREE.FogExp2(0x2a2418,0.045);
+
+  const camB=new THREE.PerspectiveCamera(80,window.innerWidth/window.innerHeight,0.1,40);
+  window.addEventListener('resize',()=>{ if(document.getElementById('bro3d').style.display==='none')return; camB.aspect=window.innerWidth/window.innerHeight; camB.updateProjectionMatrix(); rendererB.setSize(window.innerWidth,window.innerHeight); });
+
+  sceneB.add(new THREE.AmbientLight(0x664e33,1.15));
+  const lantern=new THREE.SpotLight(0xfff4cc,2.2,14,Math.PI/5,0.45,1.5);
+  camB.add(lantern); lantern.target.position.set(0,0,-1); camB.add(lantern.target); sceneB.add(camB);
+
+  const FLOOR_TINT=[0x18181c,0x2a1f14,0x241c12];
+  const WALL_TINT=[0x20202e,0x1a1230,0x2a2038];
+  const floorMats=FLOOR_TINT.map(c=>new THREE.MeshLambertMaterial({color:c}));
+  const wallMats=WALL_TINT.map(c=>new THREE.MeshLambertMaterial({color:c}));
+  const ceilMatB=new THREE.MeshLambertMaterial({color:0x0c0a14});
+  const stairMatB=new THREE.MeshLambertMaterial({color:0x3a2a10});
+  const keyMatB=new THREE.MeshLambertMaterial({color:0xffcc00,emissive:0x665500});
+  const doorLockedB=new THREE.MeshLambertMaterial({color:0x8b1a1a,emissive:0x220000});
+  const doorWoodMat=new THREE.MeshLambertMaterial({color:0x6b4a2a});
+  const broMatB=new THREE.MeshLambertMaterial({color:0x22aa44});
+  const broHeadB=new THREE.MeshLambertMaterial({color:0xa06030});
+  const applMat=new THREE.MeshLambertMaterial({color:0xcccccc});
+  const tubMat=new THREE.MeshLambertMaterial({color:0xe8e8f0});
+  const boxMat=new THREE.MeshLambertMaterial({color:0x8a6a3a});
+  const pipeMat=new THREE.MeshLambertMaterial({color:0x555560});
+  const bedMat=new THREE.MeshLambertMaterial({color:0x8844aa});
+  const sofaMat=new THREE.MeshLambertMaterial({color:0x445599});
+  const beamMat=new THREE.MeshLambertMaterial({color:0x4a3018});
+
+  function addBox(w,h,d,c,r,f,y,mat){ const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat); m.position.set(cx(c),y,cz(f,r)); return m; }
+
+  const wg=new THREE.BoxGeometry(CELL,3,CELL);
+  for(let f=0;f<3;f++){
+    const fg=new THREE.PlaneGeometry(COLS*CELL,ROWS*CELL);
+    const fl=new THREE.Mesh(fg,floorMats[f]); fl.rotation.x=-Math.PI/2; fl.position.set(COLS*CELL/2,0,zOff(f)+ROWS*CELL/2); sceneB.add(fl);
+    const ce=new THREE.Mesh(fg.clone(),ceilMatB); ce.rotation.x=Math.PI/2; ce.position.set(COLS*CELL/2,3,zOff(f)+ROWS*CELL/2); sceneB.add(ce);
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) if(GRIDS[f][r][c]===1){
+      const m=new THREE.Mesh(wg,wallMats[f]); m.position.set(cx(c),1.5,cz(f,r)); sceneB.add(m);
+    }
+  }
+
+  for(let f=0;f<3;f++){
+    for(let r=1;r<ROWS-1;r+=3) for(let c=1;c<COLS-1;c+=3){
+      if(GRIDS[f][r][c]!==0) continue;
+      const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.16,8,8),new THREE.MeshLambertMaterial({color:0xfff2cc,emissive:0xffcc66}));
+      bulb.position.set(cx(c),2.85,cz(f,r)); sceneB.add(bulb);
+      const bl=new THREE.PointLight(0xffdca8,0.85,8); bl.position.set(cx(c),2.6,cz(f,r)); sceneB.add(bl);
+    }
+  }
+
+  DOORS.forEach(d=>{
+    d.mesh=new THREE.Mesh(new THREE.BoxGeometry(0.25,2.8,CELL*0.85), d.locked?doorLockedB:doorWoodMat);
+    d.mesh.position.set(cx(d.c),1.4,cz(d.floor,d.r));
+    sceneB.add(d.mesh);
+  });
+  const finalDoorLight=new THREE.PointLight(0x66ff88,0,7);
+  finalDoorLight.position.set(cx(DOOR_C),2.4,cz(1,DOOR_R)); sceneB.add(finalDoorLight);
+
+  sceneB.add(addBox(1.6,1.8,1.3,17,7,0,0.9,new THREE.MeshLambertMaterial({color:0x222222,emissive:0x331100})));
+  const furnaceLight=new THREE.PointLight(0xff5500,1.4,6); furnaceLight.position.set(cx(17),1.4,cz(0,7)); sceneB.add(furnaceLight);
+  [[3,3],[11,5],[5,7],[13,3],[7,1]].forEach(([c,r])=>sceneB.add(addBox(0.8,0.8,0.8,c,r,0,0.4,boxMat)));
+  [[2,1],[10,3],[16,5]].forEach(([c,r])=>{
+    const pipe=new THREE.Mesh(new THREE.CylinderGeometry(0.12,0.12,COLS*CELL*0.5,6),pipeMat);
+    pipe.rotation.z=Math.PI/2; pipe.position.set(cx(c),2.75,cz(0,r)); sceneB.add(pipe);
+  });
+  [[5,2],[13,6]].forEach(([c,r])=>{ const pl=new THREE.PointLight(0x334455,0.5,7); pl.position.set(cx(c),2.5,cz(0,r)); sceneB.add(pl); });
+
+  sceneB.add(addBox(2.4,1.1,1,3,2,1,0.55,applMat));
+  sceneB.add(addBox(1,1,1,5,1,1,0.5,new THREE.MeshLambertMaterial({color:0x333333})));
+  sceneB.add(addBox(1,1.8,1,6,3,1,0.9,new THREE.MeshLambertMaterial({color:0xdddddd})));
+  const stoveLight=new THREE.PointLight(0xff8844,0.7,5); stoveLight.position.set(cx(5),1.3,cz(1,1)); sceneB.add(stoveLight);
+  const kitchenLight=new THREE.PointLight(0xffe4b0,0.6,6); kitchenLight.position.set(cx(4),2.4,cz(1,2)); sceneB.add(kitchenLight);
+
+  sceneB.add(addBox(1.6,0.7,1.2,13,1,1,0.35,tubMat));
+  sceneB.add(addBox(0.7,0.9,0.5,17,3,1,0.45,tubMat));
+  const bathLight=new THREE.PointLight(0x99ccff,0.7,5); bathLight.position.set(cx(15),2.4,cz(1,2)); sceneB.add(bathLight);
+
+  sceneB.add(addBox(2.6,0.8,1.1,3,7,1,0.4,sofaMat));
+  sceneB.add(addBox(1,0.9,1.4,6,6,1,0.45,new THREE.MeshLambertMaterial({color:0x111111})));
+  const salaLight=new THREE.PointLight(0xffcc88,0.6,6); salaLight.position.set(cx(4),2.4,cz(1,7)); sceneB.add(salaLight);
+
+  sceneB.add(addBox(2,0.55,3,15,7,1,0.3,bedMat));
+  sceneB.add(addBox(2,0.12,1,15,5.7,1,0.62,new THREE.MeshLambertMaterial({color:0xddccee})));
+  const roomLight=new THREE.PointLight(0xaa88ff,0.6,6); roomLight.position.set(cx(15),2.4,cz(1,7)); sceneB.add(roomLight);
+
+  for(let i=0;i<5;i++){
+    const beam=new THREE.Mesh(new THREE.BoxGeometry(COLS*CELL*0.85,0.25,0.3),beamMat);
+    beam.position.set(COLS*CELL/2,2.85,cz(2,1+i*1.8)); sceneB.add(beam);
+  }
+  [[3,3],[9,6],[15,2],[6,7]].forEach(([c,r])=>sceneB.add(addBox(0.75,0.7,0.75,c,r,2,0.35,boxMat)));
+  const aticoLight=new THREE.PointLight(0xffddaa,0.5,7); aticoLight.position.set(cx(10),2.4,cz(2,5)); sceneB.add(aticoLight);
+
+  STAIRS.forEach(st=>{
+    const sx=cx(st.c);
+    const zStart=zOff(st.aFloor)+(ROWS-1)*CELL;
+    const zEnd=zOff(st.bFloor)+1*CELL;
+    const steps=5;
+    for(let i=0;i<steps;i++){
+      const t=i/(steps-1);
+      const sz=zStart+(zEnd-zStart)*t;
+      const sy=0.1+t*1.1;
+      const step=new THREE.Mesh(new THREE.BoxGeometry(CELL*0.9,0.22,(zEnd-zStart)/steps*1.05),stairMatB);
+      step.position.set(sx,sy,sz); sceneB.add(step);
+    }
+    [-1,1].forEach(side=>{
+      const rail=new THREE.Mesh(new THREE.BoxGeometry(0.12,1,zEnd-zStart),new THREE.MeshLambertMaterial({color:0x3a2a10}));
+      rail.position.set(sx+side*(CELL*0.55),1.1,(zStart+zEnd)/2); sceneB.add(rail);
+    });
+    const lMid=new THREE.PointLight(0xffaa55,1.1,9); lMid.position.set(sx,2.4,(zStart+zEnd)/2); sceneB.add(lMid);
+  });
+
+  const keyLight=new THREE.PointLight(0xffcc00,2,8); sceneB.add(keyLight);
+  const keyMesh=new THREE.Mesh(new THREE.TorusGeometry(0.3,0.08,8,16),keyMatB); sceneB.add(keyMesh);
+  let bKeySpotIdx=0;
+
+  const broGrp=new THREE.Group();
+  const broBody=new THREE.Mesh(new THREE.BoxGeometry(0.75,1.5,0.4),broMatB); broBody.position.y=0.75; broGrp.add(broBody);
+  const broHead=new THREE.Mesh(new THREE.SphereGeometry(0.3,8,8),broHeadB); broHead.position.y=1.75; broGrp.add(broHead);
+  const eyeG=new THREE.SphereGeometry(0.07,6,6);
+  const eyeM=new THREE.MeshLambertMaterial({color:0x111111});
+  const eL=new THREE.Mesh(eyeG,eyeM); eL.position.set(-0.12,1.8,-0.27); broGrp.add(eL);
+  const eR=new THREE.Mesh(eyeG,eyeM); eR.position.set(0.12,1.8,-0.27); broGrp.add(eR);
+  const broLight=new THREE.PointLight(0xff2200,0.8,6); broLight.position.set(0,1.5,0); broGrp.add(broLight);
+  sceneB.add(broGrp);
+
+  function bfsBro(sc,sr,tc,tr,floor){
+    if(sc===tc&&sr===tr) return [];
+    const grid=GRIDS[floor];
+    const vis=Array.from({length:ROWS},()=>new Array(COLS).fill(false));
+    const prev=Array.from({length:ROWS},()=>new Array(COLS).fill(null));
+    const q=[[sr,sc]]; vis[sr][sc]=true;
+    const dirs=[[0,1],[0,-1],[1,0],[-1,0]];
+    while(q.length){
+      const[r,c]=q.shift();
+      if(r===tr&&c===tc){
+        const path=[]; let cr=r,cc=c;
+        while(prev[cr][cc]){const[pr,pc]=prev[cr][cc];path.unshift([cr,cc]);cr=pr;cc=pc;}
+        return path;
+      }
+      for(const[dr,dc] of dirs){
+        const nr=r+dr,nc=c+dc;
+        if(nr>=0&&nr<ROWS&&nc>=0&&nc<COLS&&!vis[nr][nc]&&grid[nr][nc]===0){ vis[nr][nc]=true; prev[nr][nc]=[r,c]; q.push([nr,nc]); }
+      }
+    }
+    return [];
+  }
+
+  function colWallB(x,z){
+    const f=floorOfZ(z);
+    const localZ=z-zOff(f);
+    const pc=Math.floor(x/CELL),pr=Math.floor(localZ/CELL);
+    const grid=GRIDS[f];
+    for(let dr=-1;dr<=1;dr++) for(let dc=-1;dc<=1;dc++){
+      const r=pr+dr,c=pc+dc; if(r<0||r>=ROWS||c<0||c>=COLS) continue;
+      if(grid[r][c]===1){
+        const wx=c*CELL,wz=zOff(f)+r*CELL;
+        if(x>wx+0.3&&x<wx+CELL-0.3&&z>wz+0.3&&z<wz+CELL-0.3) return true;
+      }
+    }
+    for(const d of DOORS){
+      if(d.open||d.floor!==f) continue;
+      const dx=cx(d.c), dz=cz(d.floor,d.r);
+      if(Math.abs(x-dx)<0.45&&Math.abs(z-dz)<CELL*0.45) return true;
+    }
+    return false;
+  }
+
+  let yawB=0,pitchB=0,bBobT=0,bFrame=0,bLockedB=false;
+  let bKeyFound=false, bFloor=1;
+  let bBroPath=[], bBroBFSt=0, bBroFloor=1;
+  let bDetected=false, bDetTimer=0;
+  let bHiding=false;
+  let bEPrev=false;
+  const keysB={};
+  const floorNameHUD=document.getElementById('b3d-floorname');
+  const keyHUD=document.getElementById('b3d-key');
+  const warnHUD=document.getElementById('b3d-warn');
+  const dlgB=document.getElementById('b3d-dlg');
+
+  window.addEventListener('keydown',e=>{ keysB[e.code]=true; e.preventDefault(); },{passive:false});
+  window.addEventListener('keyup',e=>{ keysB[e.code]=false; });
+  document.addEventListener('mousemove',e=>{ if(!bLockedB) return; yawB-=e.movementX*0.002; pitchB=Math.max(-0.5,Math.min(0.5,pitchB-e.movementY*0.002)); });
+  cb.addEventListener('click',()=>{ if(document.getElementById('bro3d').style.display!=='none') cb.requestPointerLock(); });
+  document.addEventListener('pointerlockchange',()=>{ bLockedB=!!document.pointerLockElement; });
+
+  let bLastT=performance.now();
+
+  const CAM_DEFS=[
+    {c:3,r:1,floor:0,baseYaw:0,sweep:0.7}, {c:16,r:5,floor:0,baseYaw:Math.PI,sweep:0.6},
+    {c:4,r:2,floor:1,baseYaw:0.4,sweep:0.7}, {c:15,r:6,floor:1,baseYaw:Math.PI+0.4,sweep:0.7},
+    {c:10,r:1,floor:2,baseYaw:0,sweep:0.6}, {c:5,r:6,floor:2,baseYaw:Math.PI,sweep:0.6},
+  ];
+  const cams3B=CAM_DEFS.map(cd=>{
+    const light=new THREE.SpotLight(0xffaa00,0,15,Math.PI/6,0.4,2);
+    light.position.set(cx(cd.c),2.7,cz(cd.floor,cd.r));
+    light.target.position.set(cx(cd.c)+Math.sin(cd.baseYaw)*5,0,cz(cd.floor,cd.r)-Math.cos(cd.baseYaw)*5);
+    sceneB.add(light); sceneB.add(light.target);
+    const body=new THREE.Mesh(new THREE.BoxGeometry(0.25,0.25,0.4),new THREE.MeshLambertMaterial({color:0x333333}));
+    body.position.set(cx(cd.c),2.7,cz(cd.floor,cd.r)); sceneB.add(body);
+    return{...cd,light,t:0,yaw:cd.baseYaw};
+  });
+
+  function exitBro3D(won){
+    if(document.exitPointerLock) document.exitPointerLock();
+    document.getElementById('bro3d').style.display='none';
+    window._broState=won?'win':'lose';
+    window._broCallback&&window._broCallback();
+  }
+
+  function loop3dBro(){
+    if(document.getElementById('bro3d').style.display==='none') return;
+    requestAnimationFrame(loop3dBro);
+    const now=performance.now();
+    const dt=Math.min((now-bLastT)/1000,0.05); bLastT=now;
+    bFrame++;
+
+    if(bHiding){
+      bDetected=false; bDetTimer=0; warnHUD.style.visibility='hidden';
+      lantern.intensity=0.5;
+      if(keysB['KeyC']||keysB['Space']){ bHiding=false; lantern.intensity=2.2; dlgB.textContent='Saliste del escondite — ¡cuidado!'; }
+      cams3B.forEach(cam=>{ cam.t+=dt*0.5; cam.yaw=cam.baseYaw+Math.sin(cam.t)*cam.sweep; cam.light.target.position.set(cx(cam.c)+Math.sin(cam.yaw)*6,0,cz(cam.floor,cam.r)-Math.cos(cam.yaw)*6); });
+      rendererB.render(sceneB,camB);
+      return;
+    }
+
+    const spd=4.5*dt;
+    let dx=0,dz=0;
+    if(keysB['KeyW']||keysB['ArrowUp']) dz-=1;
+    if(keysB['KeyS']||keysB['ArrowDown']) dz+=1;
+    if(keysB['KeyA']||keysB['ArrowLeft']) dx-=1;
+    if(keysB['KeyD']||keysB['ArrowRight']) dx+=1;
+    const mlen=Math.sqrt(dx*dx+dz*dz); if(mlen>0){dx/=mlen;dz/=mlen;}
+    const mvx=(dx*Math.cos(yawB)+dz*Math.sin(yawB))*spd;
+    const mvz=(-dx*Math.sin(yawB)+dz*Math.cos(yawB))*spd;
+    bBobT+=mlen>0?dt*4.5:0;
+    camB.position.y=1.6+Math.sin(bBobT)*0.04;
+    const nxB=camB.position.x+mvx, nzB=camB.position.z+mvz;
+    if(!colWallB(nxB,camB.position.z)) camB.position.x=Math.max(0.5,Math.min(COLS*CELL-0.5,nxB));
+    if(!colWallB(camB.position.x,nzB)) camB.position.z=Math.max(0.5,Math.min(3*ROWS*CELL-0.5,nzB));
+    camB.rotation.order='YXZ'; camB.rotation.y=yawB; camB.rotation.x=pitchB;
+    bFloor=floorOfZ(camB.position.z);
+    floorNameHUD.textContent=FLOOR_NAMES[bFloor];
+
+    let ePressedThisFrame=keysB['KeyE']&&!bEPrev;
+    let wonNow=false;
+    DOORS.forEach(d=>{
+      if(d.open||d.floor!==bFloor) return;
+      const dd2=Math.hypot(camB.position.x-cx(d.c),camB.position.z-cz(d.floor,d.r));
+      if(dd2<2.1&&ePressedThisFrame){
+        if(d.locked){
+          if(bKeyFound){ d.open=true; d.mesh.visible=false; finalDoorLight.intensity=0; wonNow=true; }
+          else dlgB.textContent='🔒 Esta puerta está cerrada — necesitas la llave 🔑';
+        } else { d.open=true; d.mesh.visible=false; }
+      }
+    });
+    bEPrev=keysB['KeyE'];
+    if(wonNow){ exitBro3D(true); return; }
+
+    if(keysB['KeyC']){
+      const farFromCams=cams3B.filter(cam=>cam.floor===bFloor).every(cam=>Math.hypot(camB.position.x-cx(cam.c),camB.position.z-cz(cam.floor,cam.r))>7);
+      if(farFromCams){ bHiding=true; dlgB.textContent='🫥 Escondido en las sombras... C para salir.'; }
+      else dlgB.textContent='⚠ Demasiado cerca de una cámara para esconderte.';
+    }
+
+    if(!bKeyFound){
+      const kd=Math.sqrt((camB.position.x-keyMesh.position.x)**2+(camB.position.z-keyMesh.position.z)**2);
+      if(bFloor===KEY_SPOTS[bKeySpotIdx].floor && kd<1.8){
+        bKeyFound=true; keyMesh.visible=false; keyLight.intensity=0; finalDoorLight.intensity=1.2;
+        keyHUD.textContent='🔑 ¡Llave en mano! Ponla en la puerta de tu dormitorio, en la Planta Baja';
+        dlgB.textContent='🔑 ¡Encontraste la llave! Ve a la Planta Baja: al fondo del pasillo, entra al dormitorio de la derecha y presiona E en la puerta para encerrarte.';
+      }
+    }
+
+    cams3B.forEach(cam=>{
+      cam.t+=dt*0.5; cam.yaw=cam.baseYaw+Math.sin(cam.t)*cam.sweep;
+      cam.light.target.position.set(cx(cam.c)+Math.sin(cam.yaw)*6,0,cz(cam.floor,cam.r)-Math.cos(cam.yaw)*6);
+      if(cam.floor===bFloor){
+        const toPx=camB.position.x-cx(cam.c);
+        const toPz=camB.position.z-cz(cam.floor,cam.r);
+        const d=Math.sqrt(toPx*toPx+toPz*toPz);
+        if(d<10){
+          const angToCam=Math.atan2(toPx,-toPz);
+          let da=angToCam-cam.yaw; while(da>Math.PI)da-=Math.PI*2; while(da<-Math.PI)da+=Math.PI*2;
+          if(Math.abs(da)<0.35){ bDetected=true; bDetTimer=220; cam.light.color.setHex(0xff2200); cam.light.intensity=3; }
+          else{ cam.light.color.setHex(0xffaa00); cam.light.intensity=bDetected?1.5:0.6; }
+        } else { cam.light.color.setHex(0xffaa00); cam.light.intensity=0.4; }
+      } else { cam.light.intensity=0.2; }
+    });
+    if(bDetected){ bDetTimer--; if(bDetTimer<=0){ bDetected=false; } warnHUD.style.visibility='visible'; }
+    else warnHUD.style.visibility='hidden';
+
+    bBroFloor=floorOfZ(broGrp.position.z);
+    bBroBFSt+=dt;
+    const bfsInterval=bDetected?0.4:0.8;
+    if(bBroBFSt>=bfsInterval){
+      bBroBFSt=0;
+      const sc=Math.floor(broGrp.position.x/CELL), sr=Math.floor((broGrp.position.z-zOff(bBroFloor))/CELL);
+      if(bBroFloor===bFloor){
+        const tc=Math.floor(camB.position.x/CELL), tr=Math.floor((camB.position.z-zOff(bBroFloor))/CELL);
+        bBroPath=bfsBro(sc,sr,tc,tr,bBroFloor);
+      } else {
+        let target=null,boundaryR=null;
+        if(bBroFloor<bFloor){ target=STAIRS.find(s=>s.aFloor===bBroFloor); boundaryR=ROWS-1; }
+        else { target=STAIRS.find(s=>s.bFloor===bBroFloor); boundaryR=0; }
+        if(target) bBroPath=bfsBro(sc,sr,target.c,boundaryR,bBroFloor);
+      }
+    }
+
+    const broSpd=(bDetected?1.6:1.2)*dt;
+    if(bBroPath&&bBroPath.length>0){
+      const[tr2,tc2]=bBroPath[0];
+      const tx2=cx(tc2), tz2=cz(bBroFloor,tr2);
+      const bdx=tx2-broGrp.position.x, bdz=tz2-broGrp.position.z;
+      const bd=Math.sqrt(bdx*bdx+bdz*bdz);
+      if(bd<broSpd+0.2){ broGrp.position.x=tx2; broGrp.position.z=tz2; bBroPath.shift(); }
+      else { broGrp.position.x+=bdx/bd*broSpd; broGrp.position.z+=bdz/bd*broSpd; }
+      broGrp.rotation.y=Math.atan2(bdx,bdz)+Math.PI;
+    } else if(bBroFloor!==bFloor){
+      const dirz=bFloor>bBroFloor?1:-1;
+      broGrp.position.z+=dirz*broSpd;
+    }
+    broGrp.position.y=0.05+Math.abs(Math.sin(bFrame*0.18))*0.05;
+
+    if(bBroFloor===bFloor){
+      const cap=Math.sqrt((camB.position.x-broGrp.position.x)**2+(camB.position.z-broGrp.position.z)**2);
+      if(cap<1.3){ exitBro3D(false); return; }
+      if(cap<6){ lantern.color.setRGB(1,1-((6-cap)/6)*0.8,1-((6-cap)/6)*0.8); if(bFrame%60===0) dlgB.textContent='⚠ ¡Tu hermano está cerca! Dist: '+Math.round(cap)+'m — C para esconderte'; }
+      else lantern.color.setRGB(1,1,1);
+    } else lantern.color.setRGB(1,1,1);
+
+    if(bKeyFound){ finalDoorLight.intensity=1+Math.sin(bFrame*0.08)*0.4; }
+    if(!bKeyFound){ keyMesh.rotation.y+=dt*3; keyMesh.position.y=0.7+Math.sin(bFrame*0.08)*0.15; }
+
+    rendererB.render(sceneB,camB);
+  }
+
+  window.enterBroMaze=function(){
+    document.getElementById('bro3d').style.display='block';
+    document.getElementById('gameCanvas').style.display='none';
+    document.getElementById('ui').style.display='none';
+
+    camB.position.set(cx(4),1.6,cz(1,7));
+    yawB=0; pitchB=0; bBobT=0; bFrame=0; bLockedB=false;
+    bKeyFound=false; bFloor=1; bBroFloor=1; bEPrev=false;
+    bBroPath=[]; bBroBFSt=0; bDetected=false; bDetTimer=0; bHiding=false;
+    broGrp.position.set(cx(4),0.8,cz(1,2));
+
+    DOORS.forEach(d=>{ d.open=false; d.mesh.visible=true; });
+    finalDoorLight.intensity=0;
+
+    bKeySpotIdx=Math.random()<0.5?0:1;
+    const ks=KEY_SPOTS[bKeySpotIdx];
+    keyMesh.visible=true; keyMesh.position.set(cx(ks.c),0.7,cz(ks.floor,ks.r));
+    keyLight.position.set(cx(ks.c),1,cz(ks.floor,ks.r)); keyLight.intensity=2;
+    keyHUD.textContent='🔑 La llave está escondida en algún lugar de la casa — no hay mapa, ¡explora!';
+    warnHUD.style.visibility='hidden'; floorNameHUD.textContent=FLOOR_NAMES[1];
+    lantern.intensity=2.2; lantern.color.setRGB(1,1,1);
+    dlgB.textContent='Robaste el WiFi del hermano 😈 — Busca la 🔑 por toda la casa (sin mapa) y enciérrate en tu dormitorio 🚪 — Click = capturar mouse · Camina hasta las escaleras para subir/bajar · E = abrir puertas · C = esconderte';
+    bLastT=performance.now();
+    rendererB.setSize(window.innerWidth,window.innerHeight);
+    camB.aspect=window.innerWidth/window.innerHeight; camB.updateProjectionMatrix();
+    setTimeout(()=>{ cb.requestPointerLock(); },200);
+    loop3dBro();
+  };
+}
+
+init3D();
+initBro3D();
+
+})();
+</script>
+</body>
+</html>
